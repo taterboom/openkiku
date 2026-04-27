@@ -1,0 +1,39 @@
+{
+  "name": "openkiku",
+  "version": "0.1.0",
+  "description": "Minimal CLI audio player with seek, speed control, A-B loop, and fake dev log camouflage.",
+  "type": "module",
+  "bin": {
+    "openkiku": "./src/player.ts"
+  },
+  "scripts": {
+    "start": "bun src/player.ts",
+    "dev": "bun --watch src/player.ts",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "tsc --noEmit"
+  },
+  "files": [
+    "src/"
+  ],
+  "keywords": [
+    "language-learning",
+    "japanese",
+    "language-learning",
+    "audio",
+    "player",
+    "cli",
+    "mpv",
+    "tui",
+    "ab-loop"
+  ],
+  "license": "MIT",
+  "engines": {
+    "bun": ">=1.0.0"
+  },
+  "dependencies": {
+    "@opentui/core": "^0.1.105"
+  },
+  "devDependencies": {
+    "bun-types": "latest"
+  }
+}
