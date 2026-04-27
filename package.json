@@ -1,6 +1,6 @@
 {
   "name": "openkiku",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Minimal CLI audio player with seek, speed control, A-B loop, and fake dev log camouflage.",
   "type": "module",
   "bin": {
