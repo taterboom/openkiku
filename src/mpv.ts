@@ -13,6 +13,7 @@ export class Mpv {
   private observeId = 1
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>()
   private observers = new Map<number, (v: any) => void>()
+  private eventListeners = new Map<string, Array<(data: any) => void>>()
   private buf = ""
 
   async start(): Promise<void> {
@@ -66,6 +67,18 @@ export class Mpv {
       }
     } else if (msg.event === "property-change" && msg.id != null) {
       this.observers.get(msg.id)?.(msg.data)
+    } else if (msg.event) {
+      this.eventListeners.get(msg.event)?.forEach(cb => cb(msg))
+    }
+  }
+
+  onEvent(event: string, cb: (data: any) => void): () => void {
+    if (!this.eventListeners.has(event)) this.eventListeners.set(event, [])
+    this.eventListeners.get(event)!.push(cb)
+    return () => {
+      const arr = this.eventListeners.get(event) ?? []
+      const i = arr.indexOf(cb)
+      if (i >= 0) arr.splice(i, 1)
     }
   }
 

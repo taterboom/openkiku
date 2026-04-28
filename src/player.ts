@@ -92,6 +92,7 @@ function initFakeLogs(
 
 
 const state = {
+  src: "",
   track: "",
   time: 0,
   duration: 0,
@@ -100,6 +101,7 @@ const state = {
   markA: null as number | null,
   markB: null as number | null,
   loopOn: false,
+  repeat: true,
   loaded: false,
 }
 
@@ -156,8 +158,8 @@ async function main() {
   statusBox.add(tLine2)
 
   const HELP = [
-    `[space] play/pause  [a/d] ±${SEEK_STEP}s  [w/s] speed  [z] 1.0x`,
-    `[q] mark A  [e] mark B  [r] replay  [f] loop  [x] clear  [g] quit  [h] hide`,
+    `[space] play/pause  [a/d] ±${SEEK_STEP}s  [w/s] speed  [z] restart  [Ctrl+C] quit`,
+    `[q] mark A  [e] mark B  [r] replay  [f] A-B loop  [p] repeat  [x] clear  [h] hide`,
   ].join("\n")
   const logBox = new BoxRenderable(renderer, {
     flexDirection: "column",
@@ -183,6 +185,7 @@ async function main() {
 
   let helpVisible = false
   let fakeLogsVisible = useFake
+  let repeatTimer: ReturnType<typeof setTimeout> | null = null
 
   function applyLayout() {
     const rows = Math.max(1, renderer.height || process.stdout.rows || 24)
@@ -225,26 +228,27 @@ async function main() {
 
   function fmtAB(t: number | null) { return t != null ? fmt(t) : "_" }
 
+  let flashTimer: ReturnType<typeof setTimeout> | null = null
+
   function update() {
     applyLayout()
     const cols = renderer.width || process.stdout.columns || 80
     const durStr = fmt(state.duration)
     const maxTrack = Math.max(8, cols - durStr.length - 4)
     tLine1.content = `${truncate(state.track || "—", maxTrack)}  ${durStr}`
-    tLine2.content = [
-      `${state.speed.toFixed(2)}x`,
-      `${state.loopOn ? "o" : "-"}`,
-      `[${fmtAB(state.markA)},${fmtAB(state.markB)}]`,
-      fmt(state.time),
-    ].join("  ")
+    if (!flashTimer) {
+      const abStr = `[${fmtAB(state.markA)},${fmtAB(state.markB)}]`
+      const timeStr = state.paused ? dim(fmt(state.time)) : fmt(state.time)
+      tLine2.content = t`${state.speed.toFixed(2)}x  ${state.repeat ? "∞" : "1"}  ${state.loopOn ? green(abStr) : dim(abStr)}  ${timeStr}`
+    }
   }
 
   renderer.on("resize", () => update())
 
-  function flash(msg: string) {
-    const prev = tLine2.content
+  function flash(msg: string, duration = 2000) {
+    if (flashTimer) clearTimeout(flashTimer)
     tLine2.content = msg
-    setTimeout(() => { tLine2.content = prev }, 1500)
+    flashTimer = setTimeout(() => { flashTimer = null; update() }, duration)
   }
 
   // ── mpv observers ───────────────────────────────────────────────────────────
@@ -272,17 +276,59 @@ async function main() {
     update()
   })
 
+  mpv.observe("idle-active", (idle: boolean | null) => {
+    if (idle && state.loaded) {
+      state.loaded = false
+      state.time = 0
+      state.paused = true
+      update()
+      if (state.repeat && state.src) {
+        repeatTimer = setTimeout(async () => {
+          repeatTimer = null
+          await load(state.src)
+        }, 2000)
+      }
+    }
+  })
+
   // ── load ────────────────────────────────────────────────────────────────────
 
-  async function load(src: string) {
+  async function load(src: string, startAt?: number) {
     src = src.trim()
     if (!src) return
+    if (repeatTimer) { clearTimeout(repeatTimer); repeatTimer = null }
+    const isReload = src === state.src
+    let fileLoaded: Promise<void> | null = null
+
+    if (startAt != null) {
+      fileLoaded = new Promise<void>(resolve => {
+        let settled = false
+        let unsub = () => {}
+        const done = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          unsub()
+          resolve()
+        }
+        const timer = setTimeout(done, 5000)
+        unsub = mpv.onEvent("file-loaded", done)
+      })
+    }
+
     try {
-      await mpv.cmd("loadfile", src)
+      await mpv.cmd("loadfile", src, "replace")
+      if (fileLoaded) {
+        await fileLoaded
+        await mpv.cmd("seek", startAt, "absolute")
+      }
+      state.src = src
       state.track = src.split(/[/\\]/).pop() || src
-      state.markA = null
-      state.markB = null
-      state.loopOn = false
+      if (!isReload) {
+        state.markA = null
+        state.markB = null
+        state.loopOn = false
+      }
       state.loaded = true
       await mpv.set("pause", false)
       update()
@@ -296,6 +342,7 @@ async function main() {
   // ── key input ───────────────────────────────────────────────────────────────
 
   const cleanup = async () => {
+    if (repeatTimer) clearTimeout(repeatTimer)
     await mpv.quit()
     renderer.destroy()
     process.exit(0)
@@ -310,18 +357,23 @@ async function main() {
     if (key.ctrl && k === "c") { await cleanup(); return }
     if (k === "\\" || key.sequence === "、" || k === "、") { toggleFakeLogs(); return }
 
+    const safeCmd = async (fn: () => Promise<any>) => {
+      try { await fn() } catch {}
+    }
+
     switch (k) {
       case "space":
+        if (!state.loaded && state.src) { await load(state.src); return }
         if (!state.loaded) { flash("Usage: bun src/player.ts <file-or-url>"); return }
-        await mpv.set("pause", !state.paused)
+        await safeCmd(() => mpv.set("pause", !state.paused))
         break
 
       case "a":
-        if (state.loaded) await mpv.cmd("seek", -SEEK_STEP)
+        if (state.loaded) await safeCmd(() => mpv.cmd("seek", -SEEK_STEP))
         break
 
       case "d":
-        if (state.loaded) await mpv.cmd("seek", SEEK_STEP)
+        if (state.loaded) await safeCmd(() => mpv.cmd("seek", SEEK_STEP))
         break
 
       case "w":
@@ -332,10 +384,6 @@ async function main() {
         await mpv.set("speed", clamp(Math.round((state.speed - SPEED_STEP) * 100) / 100, 0.25, 3.0))
         break
 
-      case "z":
-        await mpv.set("speed", 1.0)
-        break
-
       case "q":
         if (!state.loaded) return
         state.markA = state.time
@@ -343,7 +391,6 @@ async function main() {
           state.markB = null
           state.loopOn = false
         }
-        flash(`A = ${fmt(state.markA)}`)
         update()
         break
 
@@ -352,28 +399,39 @@ async function main() {
         if (state.markA == null) { flash("Set A first"); return }
         if (state.time <= state.markA) { flash("B must be after A"); return }
         state.markB = state.time
-        flash(`B = ${fmt(state.markB)}`)
         update()
         break
+
+      case "z":
+        if (!state.loaded && state.src) { await load(state.src); return }
+        await safeCmd(() => mpv.cmd("seek", 0, "absolute"))
+        if (state.paused) await safeCmd(() => mpv.set("pause", false))
+        break
+
+      case "r": {
+        const target = state.markA ?? 0
+        if (!state.loaded && state.src) { await load(state.src, target || undefined); return }
+        await safeCmd(() => mpv.cmd("seek", target, "absolute"))
+        if (state.paused) await safeCmd(() => mpv.set("pause", false))
+        break
+      }
 
       case "f":
         if (state.markA == null || state.markB == null) { flash("Set both A and B first"); return }
         state.loopOn = !state.loopOn
-        flash(`Loop ${state.loopOn ? "ON" : "OFF"}`)
         update()
         break
 
-      case "r":
-        if (!state.loaded || state.markA == null) { flash("No A marker"); return }
-        await mpv.cmd("seek", state.markA, "absolute")
-        if (state.paused) await mpv.set("pause", false)
+      case "p":
+        state.repeat = !state.repeat
+        if (!state.repeat && repeatTimer) { clearTimeout(repeatTimer); repeatTimer = null }
+        update()
         break
 
       case "x":
         state.markA = null
         state.markB = null
         state.loopOn = false
-        flash("A-B cleared")
         update()
         break
 
@@ -381,10 +439,6 @@ async function main() {
         helpVisible = !helpVisible
         tHelp.content = helpVisible ? HELP : ""
         applyLayout()
-        break
-
-      case "g":
-        await cleanup()
         break
     }
   })
