@@ -23,6 +23,10 @@ export class Mpv {
       throw new Error("mpv binary not found")
     }
 
+    if (process.platform !== "win32") {
+      try { unlinkSync(SOCKET_PATH) } catch {}
+    }
+
     this.proc = Bun.spawn(
       ["mpv", "--no-video", "--idle=yes", "--no-terminal", `--input-ipc-server=${SOCKET_PATH}`, "--really-quiet"],
       { stdin: "ignore", stdout: "ignore", stderr: "ignore" }
@@ -39,22 +43,37 @@ export class Mpv {
     }
 
     await new Promise<void>((resolve, reject) => {
-      const sock = createConnection(SOCKET_PATH)
-      sock.once("connect", () => {
-        this.socket = sock
-        resolve()
-      })
-      sock.once("error", (e) => reject(new Error(`Socket connect failed: ${e.message}`)))
-      sock.on("data", (chunk: Buffer) => {
-        this.buf += chunk.toString("utf8")
-        const lines = this.buf.split("\n")
-        this.buf = lines.pop() ?? ""
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed) continue
-          try { this.onMessage(JSON.parse(trimmed)) } catch {}
-        }
-      })
+      const deadline = Date.now() + 5000
+      let lastError: Error | null = null
+
+      const connect = () => {
+        const sock = createConnection(SOCKET_PATH)
+        sock.once("connect", () => {
+          this.socket = sock
+          sock.on("data", (chunk: Buffer) => {
+            this.buf += chunk.toString("utf8")
+            const lines = this.buf.split("\n")
+            this.buf = lines.pop() ?? ""
+            for (const line of lines) {
+              const trimmed = line.trim()
+              if (!trimmed) continue
+              try { this.onMessage(JSON.parse(trimmed)) } catch {}
+            }
+          })
+          resolve()
+        })
+        sock.once("error", (e) => {
+          lastError = e
+          sock.destroy()
+          if (Date.now() < deadline) {
+            setTimeout(connect, 100)
+          } else {
+            reject(new Error(`Socket connect failed: ${lastError.message}`))
+          }
+        })
+      }
+
+      connect()
     })
   }
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { existsSync } from "fs"
 import { BoxRenderable, createCliRenderer, TextRenderable, t, green, yellow, cyan, dim, bold, type StyledText } from "@opentui/core"
 import { Mpv } from "./mpv"
 
@@ -22,6 +23,10 @@ function clamp(x: number, lo: number, hi: number) {
 function truncate(str: string, max: number): string {
   if (str.length <= max) return str
   return str.slice(0, max - 1) + "…"
+}
+
+function isUrlLike(src: string): boolean {
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(src)
 }
 
 const ri = (lo: number, hi: number) => lo + Math.floor(Math.random() * (hi - lo))
@@ -185,7 +190,6 @@ async function main() {
 
   let helpVisible = false
   let fakeLogsVisible = useFake
-  let repeatTimer: ReturnType<typeof setTimeout> | null = null
 
   function applyLayout() {
     const rows = Math.max(1, renderer.height || process.stdout.rows || 24)
@@ -251,6 +255,10 @@ async function main() {
     flashTimer = setTimeout(() => { flashTimer = null; update() }, duration)
   }
 
+  function exitABLoop(): void {
+    state.loopOn = false
+  }
+
   // ── mpv observers ───────────────────────────────────────────────────────────
 
   mpv.observe("playback-time", (t: number | null) => {
@@ -277,49 +285,73 @@ async function main() {
   })
 
   mpv.observe("idle-active", (idle: boolean | null) => {
-    if (idle && state.loaded) {
+    if (idle && state.loaded && !state.repeat) {
       state.loaded = false
       state.time = 0
       state.paused = true
+      exitABLoop()
       update()
-      if (state.repeat && state.src) {
-        repeatTimer = setTimeout(async () => {
-          repeatTimer = null
-          await load(state.src)
-        }, 2000)
-      }
     }
   })
+
+  async function applyRepeat(): Promise<void> {
+    await mpv.set("loop-file", state.repeat ? "inf" : "no")
+  }
+
+  function setLoadFailed(src: string): void {
+    state.src = src
+    state.track = src.split(/[/\\]/).pop() || src
+    state.time = 0
+    state.duration = 0
+    state.loaded = false
+    state.paused = true
+    exitABLoop()
+    update()
+  }
+
+  function waitForLoad(src: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      let unsubLoaded = () => {}
+      let unsubEnd = () => {}
+      const done = (err?: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        unsubLoaded()
+        unsubEnd()
+        err ? reject(err) : resolve()
+      }
+      const timer = setTimeout(() => done(new Error(`Timed out loading: ${src}`)), 8000)
+
+      unsubLoaded = mpv.onEvent("file-loaded", () => done())
+      unsubEnd = mpv.onEvent("end-file", (msg: any) => {
+        if (msg.reason === "error" || msg.error) {
+          const detail = msg.error ? ` (${msg.error})` : ""
+          done(new Error(`Failed to load: ${src}${detail}`))
+        }
+      })
+    })
+  }
 
   // ── load ────────────────────────────────────────────────────────────────────
 
   async function load(src: string, startAt?: number) {
     src = src.trim()
     if (!src) return
-    if (repeatTimer) { clearTimeout(repeatTimer); repeatTimer = null }
-    const isReload = src === state.src
-    let fileLoaded: Promise<void> | null = null
-
-    if (startAt != null) {
-      fileLoaded = new Promise<void>(resolve => {
-        let settled = false
-        let unsub = () => {}
-        const done = () => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          unsub()
-          resolve()
-        }
-        const timer = setTimeout(done, 5000)
-        unsub = mpv.onEvent("file-loaded", done)
-      })
+    if (!isUrlLike(src) && !existsSync(src)) {
+      setLoadFailed(src)
+      flash(`File not found: ${src}`)
+      return
     }
+
+    const isReload = src === state.src
+    const loaded = waitForLoad(src)
 
     try {
       await mpv.cmd("loadfile", src, "replace")
-      if (fileLoaded) {
-        await fileLoaded
+      await loaded
+      if (startAt != null) {
         await mpv.cmd("seek", startAt, "absolute")
       }
       state.src = src
@@ -332,17 +364,18 @@ async function main() {
       state.loaded = true
       await mpv.set("pause", false)
       update()
-    } catch {
-      flash("Failed to load — check path/URL")
+    } catch (e: any) {
+      setLoadFailed(src)
+      flash(e?.message || "Failed to load — check path/URL")
     }
   }
 
+  try { await applyRepeat() } catch {}
   if (initialSrc) await load(initialSrc)
 
   // ── key input ───────────────────────────────────────────────────────────────
 
   const cleanup = async () => {
-    if (repeatTimer) clearTimeout(repeatTimer)
     await mpv.quit()
     renderer.destroy()
     process.exit(0)
@@ -386,10 +419,10 @@ async function main() {
 
       case "q":
         if (!state.loaded) return
+        exitABLoop()
         state.markA = state.time
         if (state.markB != null && state.markB <= state.markA) {
           state.markB = null
-          state.loopOn = false
         }
         update()
         break
@@ -398,12 +431,17 @@ async function main() {
         if (!state.loaded) return
         if (state.markA == null) { flash("Set A first"); return }
         if (state.time <= state.markA) { flash("B must be after A"); return }
+        exitABLoop()
         state.markB = state.time
         update()
         break
 
       case "z":
+        exitABLoop()
         if (!state.loaded && state.src) { await load(state.src); return }
+        if (!state.loaded) { flash("Usage: bun src/player.ts <file-or-url>"); return }
+        state.time = 0
+        update()
         await safeCmd(() => mpv.cmd("seek", 0, "absolute"))
         if (state.paused) await safeCmd(() => mpv.set("pause", false))
         break
@@ -424,7 +462,7 @@ async function main() {
 
       case "p":
         state.repeat = !state.repeat
-        if (!state.repeat && repeatTimer) { clearTimeout(repeatTimer); repeatTimer = null }
+        await safeCmd(() => applyRepeat())
         update()
         break
 
