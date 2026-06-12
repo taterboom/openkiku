@@ -163,7 +163,7 @@ async function main() {
   statusBox.add(tLine2)
 
   const HELP = [
-    `[space] play/pause  [a/d] ±${SEEK_STEP}s  [w/s] speed  [z] restart  [Ctrl+C] quit`,
+    `[space] play/pause  [a/d ←→] ±${SEEK_STEP}s  [w/s ↑↓] speed  [z] restart  [Ctrl+C] quit`,
     `[q] mark A  [e] mark B  [r] replay  [f] A-B loop  [p] repeat  [x] clear  [h] hide`,
   ].join("\n")
   const logBox = new BoxRenderable(renderer, {
@@ -257,6 +257,22 @@ async function main() {
 
   function exitABLoop(): void {
     state.loopOn = false
+  }
+
+  const safeCmd = async (fn: () => Promise<any>) => {
+    try { await fn() } catch {}
+  }
+
+  function bothMarked(): boolean {
+    return state.markA != null && state.markB != null
+  }
+
+  // When the A-B interval becomes fully closed (both ends marked), start
+  // looping that segment immediately: jump back to A and resume playback.
+  async function startABLoopPlayback(): Promise<void> {
+    state.loopOn = true
+    await safeCmd(() => mpv.cmd("seek", state.markA!, "absolute"))
+    if (state.paused) await safeCmd(() => mpv.set("pause", false))
   }
 
   // ── mpv observers ───────────────────────────────────────────────────────────
@@ -384,15 +400,16 @@ async function main() {
   process.on("SIGINT", cleanup)
   process.on("SIGTERM", cleanup)
 
+  // Arrow keys mirror the w/s/a/d controls.
+  const ARROW_ALIAS: Record<string, string> = { up: "w", down: "s", left: "a", right: "d" }
+
   renderer.keyInput.on("keypress", async (key: any) => {
-    const k = key.name?.toLowerCase()
+    const rawKey = key.name?.toLowerCase()
 
-    if (key.ctrl && k === "c") { await cleanup(); return }
-    if (k === "\\" || key.sequence === "、" || k === "、") { toggleFakeLogs(); return }
+    if (key.ctrl && rawKey === "c") { await cleanup(); return }
+    if (rawKey === "\\" || key.sequence === "、" || rawKey === "、") { toggleFakeLogs(); return }
 
-    const safeCmd = async (fn: () => Promise<any>) => {
-      try { await fn() } catch {}
-    }
+    const k = ARROW_ALIAS[rawKey] ?? rawKey
 
     switch (k) {
       case "space":
@@ -417,24 +434,30 @@ async function main() {
         await mpv.set("speed", clamp(Math.round((state.speed - SPEED_STEP) * 100) / 100, 0.25, 3.0))
         break
 
-      case "q":
+      case "q": {
         if (!state.loaded) return
+        const wasBoth = bothMarked()
         exitABLoop()
         state.markA = state.time
         if (state.markB != null && state.markB <= state.markA) {
           state.markB = null
         }
+        if (!wasBoth && bothMarked()) await startABLoopPlayback()
         update()
         break
+      }
 
-      case "e":
+      case "e": {
         if (!state.loaded) return
         if (state.markA == null) { flash("Set A first"); return }
         if (state.time <= state.markA) { flash("B must be after A"); return }
+        const wasBoth = bothMarked()
         exitABLoop()
         state.markB = state.time
+        if (!wasBoth && bothMarked()) await startABLoopPlayback()
         update()
         break
+      }
 
       case "z":
         exitABLoop()
