@@ -34,9 +34,6 @@ openkiku lesson01.mp3
 
 # URL
 openkiku https://example.com/audio.mp3
-
-# Enable fake dev-log by default (camouflage mode)
-openkiku -f lesson01.mp3
 ```
 
 ## Keybindings
