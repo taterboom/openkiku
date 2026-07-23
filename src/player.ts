@@ -2,9 +2,15 @@
 import { existsSync } from "fs"
 import { BoxRenderable, createCliRenderer, TextRenderable, t, green, yellow, cyan, dim, bold, type StyledText } from "@opentui/core"
 import { Mpv } from "./mpv"
+import { clearPosition, getPosition, positionKey, savePosition } from "./positions"
 
 const SEEK_STEP = 10
 const SPEED_STEP = 0.25
+// Resume: don't bother resuming positions under RESUME_MIN seconds, and treat
+// anything within RESUME_END_MARGIN of the end as "finished" (start over).
+const RESUME_MIN = 5
+const RESUME_END_MARGIN = 10
+const POSITION_SAVE_MS = 5000
 const STATUS_ROWS = 2
 const LOG_ROWS = 5
 const HELP_ROWS = 2
@@ -296,6 +302,23 @@ async function main() {
     return state.markA != null && state.markB != null
   }
 
+  // ── resume position ─────────────────────────────────────────────────────────
+
+  function currentPositionKey(): string | null {
+    return state.src ? positionKey(state.src, isUrlLike(state.src)) : null
+  }
+
+  // Persist the current position so the next session resumes here. Positions
+  // near the very start or the very end are cleared instead — a track that was
+  // barely started or (nearly) finished should start from the top next time.
+  function persistPosition(): void {
+    const key = currentPositionKey()
+    if (!key || !state.loaded) return
+    const nearEnd = state.duration > 0 && state.time >= state.duration - RESUME_END_MARGIN
+    if (nearEnd || state.time < RESUME_MIN) clearPosition(key)
+    else savePosition(key, state.time)
+  }
+
   // When the A-B interval becomes fully closed (both ends marked), start
   // looping that segment immediately: jump back to A and resume playback.
   async function startABLoopPlayback(): Promise<void> {
@@ -306,10 +329,17 @@ async function main() {
 
   // ── mpv observers ───────────────────────────────────────────────────────────
 
+  let lastPositionSave = 0
+
   mpv.observe("playback-time", (t: number | null) => {
     state.time = t ?? 0
     if (state.loopOn && state.markA != null && state.markB != null && state.time >= state.markB) {
       mpv.cmd("seek", state.markA, "absolute").catch(() => {})
+    }
+    const now = Date.now()
+    if (state.loaded && !state.paused && now - lastPositionSave >= POSITION_SAVE_MS) {
+      lastPositionSave = now
+      persistPosition()
     }
     update()
   })
@@ -321,6 +351,7 @@ async function main() {
 
   mpv.observe("pause", (p: boolean | null) => {
     state.paused = p ?? true
+    if (state.paused) persistPosition()
     update()
   })
 
@@ -331,6 +362,8 @@ async function main() {
 
   mpv.observe("idle-active", (idle: boolean | null) => {
     if (idle && state.loaded && !state.repeat) {
+      const key = currentPositionKey()
+      if (key) clearPosition(key)
       state.loaded = false
       state.time = 0
       state.paused = true
@@ -391,6 +424,18 @@ async function main() {
     }
 
     const isReload = src === state.src
+    if (!isReload) persistPosition()
+
+    // No explicit start point → resume from where this file was left last time.
+    let resumedFrom: number | null = null
+    if (startAt == null) {
+      const saved = getPosition(positionKey(src, isUrlLike(src)))
+      if (saved != null && saved >= RESUME_MIN) {
+        startAt = saved
+        resumedFrom = saved
+      }
+    }
+
     const loaded = waitForLoad(src)
 
     try {
@@ -398,6 +443,7 @@ async function main() {
       await loaded
       if (startAt != null) {
         await mpv.cmd("seek", startAt, "absolute")
+        state.time = startAt
       }
       state.src = src
       state.track = src.split(/[/\\]/).pop() || src
@@ -409,6 +455,7 @@ async function main() {
       state.loaded = true
       await mpv.set("pause", false)
       update()
+      if (resumedFrom != null) flash(`Resumed at ${fmt(resumedFrom)}  ([z] restart)`)
     } catch (e: any) {
       setLoadFailed(src)
       flash(e?.message || "Failed to load — check path/URL")
@@ -421,6 +468,7 @@ async function main() {
   // ── key input ───────────────────────────────────────────────────────────────
 
   const cleanup = async () => {
+    persistPosition()
     await mpv.quit()
     renderer.destroy()
     process.exit(0)
