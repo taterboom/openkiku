@@ -163,7 +163,7 @@ async function main() {
   statusBox.add(tLine2)
 
   const HELP = [
-    `[space] play/pause  [a/d ←→] ±${SEEK_STEP}s  [w/s ↑↓] speed  [z] restart  [Ctrl+C] quit`,
+    `[space] play/pause  [a/d ←→] ±${SEEK_STEP}s (⇧/⌥ wrap)  [w/s ↑↓] speed  [z] restart  [Ctrl+C] quit`,
     `[q] mark A  [e] mark B  [r] replay  [f] A-B loop  [p] repeat  [x] clear  [h] hide`,
   ].join("\n")
   const logBox = new BoxRenderable(renderer, {
@@ -261,6 +261,35 @@ async function main() {
 
   const safeCmd = async (fn: () => Promise<any>) => {
     try { await fn() } catch {}
+  }
+
+  // Seeking with ±SEEK_STEP. We use absolute *exact* seeks (computed from the
+  // displayed time) instead of mpv relative seeks: relative seeks land on
+  // keyframes, so -10 from 0:20 would settle around 0:09 and flicker. Absolute
+  // exact seeks land precisely, so 0:00 → 0:10 → 0:20 → 0:10 is deterministic.
+  //
+  // `wrap` only changes behaviour at the boundaries. Plain a/d clamp at 0 and
+  // the end (so a back-seek at 0:00 simply stays at 0:00 — no accidental jump).
+  // Holding a modifier (Shift / Alt·Option / Cmd) sets `wrap`, which makes a
+  // boundary-crossing seek jump to the opposite end instead of clamping.
+  async function seekRelative(delta: number, wrap: boolean): Promise<void> {
+    if (!state.loaded) return
+    const dur = state.duration
+    const hasDur = Number.isFinite(dur) && dur > 0
+    const endPos = hasDur ? Math.max(0, dur - 0.1) : 0
+    let target = state.time + delta
+
+    if (delta < 0 && target <= 0) {
+      target = wrap && hasDur ? endPos : 0          // back past start
+    } else if (delta > 0 && hasDur && target >= dur) {
+      target = wrap ? 0 : endPos                    // forward past end
+    } else {
+      target = hasDur ? clamp(target, 0, dur) : Math.max(0, target)
+    }
+
+    state.time = target
+    update()
+    await safeCmd(() => mpv.cmd("seek", target, "absolute+exact"))
   }
 
   function bothMarked(): boolean {
@@ -410,6 +439,10 @@ async function main() {
     if (rawKey === "\\" || key.sequence === "、" || rawKey === "、") { toggleFakeLogs(); return }
 
     const k = ARROW_ALIAS[rawKey] ?? rawKey
+    // Shift / Alt·Option / Cmd held → wrap past the boundary. (Note: Cmd is
+    // usually intercepted by the terminal on macOS and may not reach us; Shift
+    // and Alt/Option are the reliable triggers.)
+    const wrap = !!(key.shift || key.meta || key.option || key.super)
 
     switch (k) {
       case "space":
@@ -419,11 +452,11 @@ async function main() {
         break
 
       case "a":
-        if (state.loaded) await safeCmd(() => mpv.cmd("seek", -SEEK_STEP))
+        await seekRelative(-SEEK_STEP, wrap)
         break
 
       case "d":
-        if (state.loaded) await safeCmd(() => mpv.cmd("seek", SEEK_STEP))
+        await seekRelative(SEEK_STEP, wrap)
         break
 
       case "w":
