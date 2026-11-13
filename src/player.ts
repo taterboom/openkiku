@@ -119,7 +119,9 @@ const state = {
 async function main() {
   const args = process.argv.slice(2)
   const useFake = args.includes("-f")
-  const initialSrc = args.find(a => !a.startsWith("-"))
+  // Only one source is accepted, so several positional args mean an unquoted
+  // path with spaces that the shell split apart — glue it back together.
+  const initialSrc = args.filter(a => !a.startsWith("-")).join(" ") || undefined
 
   const mpv = new Mpv()
   try {
