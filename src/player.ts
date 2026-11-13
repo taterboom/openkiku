@@ -13,7 +13,7 @@ const RESUME_END_MARGIN = 10
 const POSITION_SAVE_MS = 5000
 const STATUS_ROWS = 2
 const LOG_ROWS = 5
-const HELP_ROWS = 2
+const HELP_ROWS = 3
 
 function fmt(s: number | null): string {
   if (s == null || !Number.isFinite(s) || s < 0) return "--:--"
@@ -168,9 +168,12 @@ async function main() {
   statusBox.add(tLine1)
   statusBox.add(tLine2)
 
+  // Kept short (one row each, no wrapping) so a narrow terminal truncates line
+  // ends instead of wrapping and pushing whole lines out of the help box.
   const HELP = [
-    `[space] play/pause  [a/d ←→] ±${SEEK_STEP}s (⇧/⌥ wrap)  [w/s ↑↓] speed  [z] restart  [Ctrl+C] quit`,
-    `[q] mark A  [e] mark B  [r] replay  [f] A-B loop  [p] repeat  [x] clear  [h] hide`,
+    `[space] play/pause  [a/d ←→] ±${SEEK_STEP}s (⇧/⌥ wrap)  [w/s ↑↓] speed`,
+    `[q] mark A  [e] mark B  [f] A-B loop on/off  [r] replay  [x] clear`,
+    `[z] restart  [p] repeat  [h] hide  [Ctrl+C] quit`,
   ].join("\n")
   const logBox = new BoxRenderable(renderer, {
     flexDirection: "column",
@@ -189,6 +192,7 @@ async function main() {
     flexShrink: 0,
     visible: false,
     overflow: "hidden",
+    wrapMode: "none",
   })
   wrap.add(tHelp)
 
@@ -321,6 +325,8 @@ async function main() {
 
   // When the A-B interval becomes fully closed (both ends marked), start
   // looping that segment immediately: jump back to A and resume playback.
+  // Re-marking an end of an already-closed interval only moves that end and
+  // leaves the loop on/off state alone.
   async function startABLoopPlayback(): Promise<void> {
     state.loopOn = true
     await safeCmd(() => mpv.cmd("seek", state.markA!, "absolute"))
@@ -518,10 +524,10 @@ async function main() {
       case "q": {
         if (!state.loaded) return
         const wasBoth = bothMarked()
-        exitABLoop()
         state.markA = state.time
         if (state.markB != null && state.markB <= state.markA) {
           state.markB = null
+          exitABLoop()
         }
         if (!wasBoth && bothMarked()) await startABLoopPlayback()
         update()
@@ -533,7 +539,6 @@ async function main() {
         if (state.markA == null) { flash("Set A first"); return }
         if (state.time <= state.markA) { flash("B must be after A"); return }
         const wasBoth = bothMarked()
-        exitABLoop()
         state.markB = state.time
         if (!wasBoth && bothMarked()) await startABLoopPlayback()
         update()
