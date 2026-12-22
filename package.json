@@ -1,7 +1,13 @@
 {
   "name": "openkiku",
   "version": "0.1.6",
-  "description": "Minimal CLI audio player with seek, speed control, A-B loop, and fake dev log camouflage.",
+  "description": "Minimal CLI audio player for language listening practice: speed control, A-B loop, repeat, resume. By 44san.",
+  "author": "44san (https://44san.com)",
+  "homepage": "https://github.com/taterboom/openkiku#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taterboom/openkiku.git"
+  },
   "type": "module",
   "bin": {
     "openkiku": "./src/player.ts"
@@ -18,7 +24,8 @@
   "keywords": [
     "language-learning",
     "japanese",
-    "language-learning",
+    "listening",
+    "shadowing",
     "audio",
     "player",
     "cli",

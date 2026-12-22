@@ -1,8 +1,15 @@
 # openkiku
 
-A minimal CLI audio player for language listening practice (Japanese, English, etc.).
+A minimal command-line audio player for language listening practice (Japanese, English, and so on).
+Slow a clip down, loop one sentence until you catch it, and pick up where you stopped next time.
 
-Supports local files and URLs, speed control, A-B loop, repeat.
+Made by [44san](https://44san.com), a one-person studio making small tools for learning Japanese.
+
+- Plays local files and URLs
+- Speed from 0.25x to 3x
+- A-B loop: mark both ends and the section starts looping right away; move either end without leaving the loop
+- Repeat the whole file
+- Remembers your position in each file and resumes there
 
 ## Requirements
 
@@ -41,12 +48,12 @@ openkiku https://example.com/audio.mp3
 | Key | Action |
 |-----|--------|
 | `space` | Play / Pause |
-| `a` / `d` | Seek −10s / +10s |
-| `w` / `s` | Speed up / down (±0.25x) |
+| `a` / `d` or `←` / `→` | Seek −10s / +10s. It stops at the start and the end; hold `Shift` or `Option` / `Alt` to wrap around to the other end |
+| `w` / `s` or `↑` / `↓` | Speed up / down (±0.25x) |
 | `z` | Restart from beginning |
-| `q` / `e` | Mark A / Mark B |
+| `q` / `e` | Mark A / Mark B. The loop starts as soon as both are set |
 | `r` | Replay from A |
-| `f` | Toggle A-B loop |
+| `f` | Turn the A-B loop off / on (the markers stay) |
 | `p` | Toggle repeat (whole file) |
 | `x` | Clear A-B markers |
 | `h` | Show / hide help |
@@ -62,6 +69,12 @@ lesson01.mp3  8:45
 
 - `∞` / `1` — repeat on / off
 - `[A,B]` — A-B loop markers
+
+## Resume
+
+openkiku keeps track of where you are in each file (or URL) and starts there next time.
+A file you had barely started or had nearly finished starts from the beginning.
+Positions for the 200 most recent files are kept in `~/.openkiku/positions.json`.
 
 ## License
 
